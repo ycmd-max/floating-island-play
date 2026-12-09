@@ -7,13 +7,14 @@
   <title>浮岛炮台</title>
   <link rel="stylesheet" href="./play.css">
   <script src="./play.js" defer></script>
+  <style>details{max-width:24rem;margin:auto;color:#e6eff6}summary{cursor:pointer;padding:.7rem 1rem;background:#29495f;border-radius:.6rem}details p{margin:1rem 0;line-height:1.65}</style>
 </head>
 <body>
   <main>
     <section id="play-gate" aria-labelledby="title">
       <h1 id="title">浮岛炮台</h1>
       <p id="play-directions">请将手机转为横屏。</p>
-      <button id="start-game" type="button" hidden>开始试玩</button>
+      <details><summary>玩法说明</summary><p>拖拽蓝色炮台发射，击毁对方核心。每回合限时 10 秒。胜利后进入下一关。游戏右下角的问号可以重看完整说明。</p></details>
     </section>
     <div id="floating-island-preview" hidden>
       <canvas aria-label="浮岛炮台。按住蓝色炮台反向拖拽，松手发射。"></canvas>

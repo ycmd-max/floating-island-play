@@ -5,9 +5,9 @@
   const landscape = window.matchMedia('(orientation: landscape)');
   const game = document.getElementById('floating-island-preview');
   const gate = document.getElementById('play-gate');
-  const startButton = document.getElementById('start-game');
   const directions = document.getElementById('play-directions');
   let started = false;
+  let ready = false;
   let pendingFrame;
   let orientationPause;
   function requestAnimationFrame(callback) {
@@ -20,10 +20,15 @@
     const horizontal = landscape.matches;
     gate.hidden = started && horizontal;
     game.hidden = !started || !horizontal;
-    startButton.hidden = !horizontal || started;
     directions.textContent = horizontal
       ? '按住蓝色炮台，反向拖拽，松手发射。'
       : '请将手机转为横屏。';
+    if (horizontal && ready && !started) {
+      started = true;
+      gate.hidden = true;
+      game.hidden = false;
+      require('./game');
+    }
     if (!horizontal) orientationPause?.();
     else if (pendingFrame) {
       const resume = pendingFrame;
@@ -539,6 +544,10 @@ const NEXT_SHELL_PAGE = { x: 578, y: 424, w: 82, h: 30 };
 const SOUND = { x: 913, y: 29, w: 39, h: 49 };
 const PAUSE = { x: 8, y: 29, w: 39, h: 49 };
 const RESUME = { x: 406, y: 270, w: 148, h: 48 };
+const HOME_START = { x: 370, y: 273, w: 220, h: 53 };
+const HOME_GUIDE = { x: 370, y: 338, w: 220, h: 46 };
+const GAME_GUIDE = { x: 800, y: 473, w: 130, h: 43 };
+const GUIDE_CLOSE = { x: 405, y: 434, w: 150, h: 44 };
 const QUIZ_CARD = { x: (WIDTH - 310) / 2, y: (HEIGHT - 176) / 2, w: 310, h: 176 };
 const quizChoice = (index) => ({ x: QUIZ_CARD.x + 16 + index * 97, y: QUIZ_CARD.y + 101, w: 84, h: 48 });
 const MOVE_LEFT = { x: 352, y: 423, w: 116, h: 42 };
@@ -1228,7 +1237,7 @@ function makePainter(ctx) {
     disc(x, y, 12, '#c2945d', '#2a3746', 3);
     disc(x, y, 8, p.dark, '#6c4f3c', 2);
     disc(x, y, 4, p.light, p.ink, 1.5);
-    if (side === 0 && state.battle.phase === 'aim' && !state.drag) {
+    if (side === 0 && state.battle.phase === 'aim' && !state.drag && !state.home) {
       disc(x, y, 24, null, '#f4fcff', 2.5);
     }
   }
@@ -1354,6 +1363,54 @@ function makePainter(ctx) {
     label('游戏已暂停', 480, 233, 28, '#263f52');
     plate(RESUME.x, RESUME.y, RESUME.w, RESUME.h, 9, '#367a94', '#295a6f', 2);
     label('继续游戏', 480, 294, 20, '#fff7e3');
+  }
+
+  function guideButton(box, title, emphasized = false) {
+    plate(box.x, box.y, box.w, box.h, 10, emphasized ? '#d9a650' : '#294d65', '#213b50', 2);
+    label(title, box.x + box.w / 2, box.y + box.h / 2, emphasized ? 23 : 17,
+      emphasized ? '#293448' : '#fff6dd');
+  }
+
+  function homePanel(state) {
+    ctx.fillStyle = 'rgba(24, 45, 65, 0.23)';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    plate(287, 111, 386, 308, 23, '#3d5363', '#223a50', 4);
+    plate(296, 120, 368, 290, 17, '#254158', '#c8a769', 2);
+    label('浮岛炮台', 480, 179, 53, '#ffe9af');
+    label('拖拽开炮，拆毁对方核心', 480, 222, 18, '#e8f1ef');
+    label('当前关卡 ' + state.stage, 480, 252, 14, '#a7cbdb');
+    guideButton(HOME_START, '开始游戏', true);
+    guideButton(HOME_GUIDE, '玩法说明');
+  }
+
+  function gameGuideButton() {
+    const { x, y, w, h } = GAME_GUIDE;
+    plate(x, y, w, h, 10, '#29465e', '#21384d', 2);
+    disc(x + 21, y + h / 2, 10.5, '#ffdda0');
+    label('?', x + 21, y + h / 2, 16, '#29465e');
+    label('玩法说明', x + 76, y + h / 2, 16, '#fff4db');
+  }
+
+  function guidePanel(home) {
+    ctx.fillStyle = 'rgba(15, 33, 51, 0.72)';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    plate(210, 56, 540, 437, 20, '#fff4df', '#784f3d', 3);
+    label('玩法与页面说明', 480, 91, 27, '#284358');
+    const rules = [
+      ['出手', '按住左侧蓝色炮台，反向拖拽，松手发射。每回合 10 秒。'],
+      ['攻城', '击毁敌方核心获胜。六轮结束时比较剩余生命比例。'],
+      ['移动', '点按前进或后退可小幅移动，长按可连续移动。'],
+      ['金币', '点顶部金币栏可升级建筑、换装炮弹。'],
+      ['界面', '顶部显示关卡、轮次与血量，左上暂停，右上静音。'],
+      ['下一局', '胜利进入更强的关卡。结算答对口算题即可继续。'],
+    ];
+    for (const [index, [title, description]] of rules.entries()) {
+      const y = 134 + index * 47;
+      plate(234, y - 15, 68, 30, 6, '#e9d7ad');
+      label(title, 268, y, 15, '#405566');
+      label(description, 315, y, 15, '#314c60', 'left');
+    }
+    guideButton(GUIDE_CLOSE, home ? '返回首页' : '继续游戏', true);
   }
 
   function castlePreview(progress) {
@@ -1525,19 +1582,25 @@ function makePainter(ctx) {
         [p.x + p.size, p.y], [p.x, p.y + p.size * 0.5]], color);
     }
     ctx.restore();
-    hud(state, guards);
-    if (state.shop) shop(state);
-    else if (state.quiz) quizPanel(state.quiz);
-    if (state.paused) pauseOverlay();
-    turnClock(state);
-    audioAndPause(state);
+    if (state.home) homePanel(state);
+    else {
+      hud(state, guards);
+      if (state.shop) shop(state);
+      else if (state.quiz) quizPanel(state.quiz);
+      if (!state.shop && !state.paused) gameGuideButton();
+      if (state.paused) pauseOverlay();
+      turnClock(state);
+      audioAndPause(state);
+    }
+    if (state.help) guidePanel(state.home);
     ctx.restore();
   };
 }
 
 module.exports = {
   makePainter, RESTART, SHOP, CLOSE_SHOP, BUILDINGS_TAB, SHELLS_TAB, PREVIOUS_SHELL_PAGE, NEXT_SHELL_PAGE,
-  MOVE_LEFT, MOVE_RIGHT, SOUND, PAUSE, RESUME, quizChoice, shopRow, contains,
+  MOVE_LEFT, MOVE_RIGHT, SOUND, PAUSE, RESUME, HOME_START, HOME_GUIDE, GAME_GUIDE, GUIDE_CLOSE,
+  quizChoice, shopRow, contains,
 };
 
 };
@@ -1635,7 +1698,8 @@ const {
 } = require('./battle');
 const {
   makePainter, RESTART, SHOP, CLOSE_SHOP, BUILDINGS_TAB, SHELLS_TAB, PREVIOUS_SHELL_PAGE, NEXT_SHELL_PAGE,
-  MOVE_LEFT, MOVE_RIGHT, SOUND, PAUSE, RESUME, quizChoice, shopRow, contains,
+  MOVE_LEFT, MOVE_RIGHT, SOUND, PAUSE, RESUME, HOME_START, HOME_GUIDE, GAME_GUIDE, GUIDE_CLOSE,
+  quizChoice, shopRow, contains,
 } = require('./paint');
 const {
   KEY, LOSS_PENALTY, SHELL_PAGE_COUNT, UPGRADES, shellsOnPage, createProgress, victoryReward, buy, equipShell, upgradeShell,
@@ -1671,7 +1735,7 @@ function saveProgress(next) {
   }
 }
 
-function restart() {
+function restart(home = false) {
   const stage = progress.wins + 1;
   state = {
     battle: createBattle(progress.levels, progress.shell, progress.shellLevels[progress.shell], stage),
@@ -1680,6 +1744,7 @@ function restart() {
     wait: 0, message: '', recoil: 0,
     progress, shop: null, shellPage: 0, purchased: '', storageWarning: false, drive: null, enemyDrive: 0,
     timeLeft: TURN_TIME_MS, quiz: null, sound: state?.sound ?? true, paused: false, winCoins: 0, lossCoins: 0, stage,
+    home, help: false,
   };
 }
 
@@ -1880,7 +1945,7 @@ function frame(timestamp) {
   const now = Number.isFinite(timestamp) ? timestamp : Date.now();
   const delta = lastTime === undefined ? 0 : Math.max(0, now - lastTime);
   lastTime = now;
-  if (!state.paused) {
+  if (!state.paused && !state.home && !state.help) {
     advanceTurnClock(delta);
     elapsed += Math.min(50, delta);
     while (elapsed >= TICK) {
@@ -1896,7 +1961,7 @@ function frame(timestamp) {
   requestAnimationFrame(frame);
 }
 
-restart();
+restart(true);
 resize();
 wx.onTouchStart((event) => {
   if (state.drag || event.touches.length !== 1) return;
@@ -1904,6 +1969,31 @@ wx.onTouchStart((event) => {
   audio.start();
   const p = point(touch);
   const { phase, guns } = state.battle;
+  if (state.help) {
+    if (contains(GUIDE_CLOSE, p)) {
+      state.help = false;
+      lastTime = undefined;
+      if (!state.paused) audio.resume();
+    }
+    return;
+  }
+  if (state.home) {
+    if (contains(HOME_START, p)) {
+      state.home = false;
+      lastTime = undefined;
+    } else if (contains(HOME_GUIDE, p)) {
+      state.help = true;
+      audio.pause();
+    }
+    return;
+  }
+  if (!state.shop && !state.paused && contains(GAME_GUIDE, p)) {
+    state.help = true;
+    state.drive = null;
+    elapsed = 0;
+    audio.pause();
+    return;
+  }
   if (contains(SOUND, p)) {
     state.sound = audio.toggle();
     if (state.paused) audio.pause();
@@ -2004,14 +2094,10 @@ if (wx.onHide) wx.onHide(() => {
   lastTime = undefined;
   elapsed = 0;
 });
-if (wx.onShow) wx.onShow(() => { if (!state.paused) audio.resume(); });
+if (wx.onShow) wx.onShow(() => { if (!state.paused && !state.help) audio.resume(); });
 requestAnimationFrame(frame);
 
 };
-  startButton.addEventListener('click', () => {
-    if (started || !landscape.matches) return;
-    started = true;
-    layout();
-    require('./game');
-  });
+  ready = true;
+  layout();
 })();
