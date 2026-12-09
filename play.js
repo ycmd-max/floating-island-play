@@ -99,7 +99,7 @@ const GUNS = [{ x: 219, y: 346 }, { x: 741, y: 346 }];
 const MAX_PULL = 125;
 const MIN_GAP = 270;
 const CORE_HP = 240;
-const MAX_OPPONENT_RANK = 6;
+const EARLY_STAGES = 6;
 const TURN_TIME_MS = 10000;
 const FORT = [
   ['pillar', 134, 347, 35, 43, 88, []],
@@ -126,12 +126,14 @@ function createBattle(levels = {}, shell = SHELLS[0].id, shellLevel = 1, opponen
   const earlyGrowth = Math.min(growth, 20);
   const extraGrowth = Math.max(0, growth - 95);
   const laterGrowth = Math.min(75, growth - earlyGrowth) + 20 * extraGrowth / (extraGrowth + 100);
+  const enemyBonus = Math.min(opponentRank, EARLY_STAGES) * 0.04 + Math.max(0, opponentRank - EARLY_STAGES) * 0.018;
+  const enemyTrim = Math.min(5, 1 + Math.floor(Math.max(0, opponentRank - 1) / 3));
   const blocks = [0, 1].flatMap((side) => {
     const wide = side === 0 ? 1 + earlyGrowth * 0.006 + laterGrowth * 0.0003 : 1;
     const tall = side === 0 ? 1 + earlyGrowth * 0.02 + laterGrowth * 0.0006 : 1;
     return FORT.map(([kind, x, y, w, h, baseHp, supports, trim], index) => {
-      const level = side === 0 ? levels[kind] || 1 : 1;
-      const durability = side === 0 ? 1 + 0.2 * (level - 1) : 1 + opponentRank * 0.04;
+      const level = side === 0 ? levels[kind] || 1 : enemyTrim;
+      const durability = side === 0 ? 1 + 0.2 * (level - 1) : 1 + enemyBonus;
       const hp = Math.round(baseHp * durability);
       const left = 123 + (x - 123) * wide;
       const width = w * wide;
@@ -147,6 +149,17 @@ function createBattle(levels = {}, shell = SHELLS[0].id, shellLevel = 1, opponen
     islands: ISLANDS.map((range) => range.slice()), guns: GUNS.map((gun) => ({ ...gun })),
     vacatedPosts: new Set(),
   };
+}
+
+function crownRoof(block) {
+  return { x: block.x + block.w / 2, y: block.y, halfWidth: block.w * 0.29, height: block.index === 8 ? 39 : 29 };
+}
+
+function roofDistance(block, x, y) {
+  const roof = crownRoof(block);
+  const base = Math.max(0, Math.min(1, (y - roof.y + roof.height) / roof.height));
+  const vertical = Math.max(roof.y - roof.height - y, 0, y - roof.y);
+  return Math.hypot(Math.max(0, Math.abs(x - roof.x) - roof.halfWidth * base), vertical);
 }
 
 function moveIsland(battle, side, movement) {
@@ -217,7 +230,8 @@ function launch(side, velocity, battle) {
   const ammoLevel = side === 0 ? battle?.shellLevel || 1 : 1;
   const strength = side === 0
     ? (1 + (level - 1) * 0.15) * (1 + (ammoLevel - 1) * 0.15)
-    : 1 + (battle?.opponentRank || 0) * 0.025;
+    : 1 + Math.min(battle?.opponentRank || 0, EARLY_STAGES) * 0.025
+      + Math.max(0, (battle?.opponentRank || 0) - EARLY_STAGES) * 0.008;
   return { ...gun, ...velocity, age: 0, shell, strength };
 }
 
@@ -238,8 +252,9 @@ function advance(previous, blocks, islands = ISLANDS) {
   };
   const blockHit = blocks.find((block) => block.hp > 0
     && (!shot.ignoredBlock || `${block.side}:${block.index}` !== shot.ignoredBlock)
-    && shot.x >= block.x - 4 && shot.x <= block.x + block.w + 4
-    && shot.y >= block.y - 4 && shot.y <= block.y + block.h + 4);
+    && ((shot.x >= block.x - 4 && shot.x <= block.x + block.w + 4
+      && shot.y >= block.y - 4 && shot.y <= block.y + block.h + 4)
+      || (block.trim === 'crown' && roofDistance(block, shot.x, shot.y) <= 4)));
   const groundHit = shot.y >= GROUND - 4 && shot.y <= GROUND + 20
     && islands.some(([left, right]) => shot.x >= left && shot.x <= right);
   if (blockHit && shot.shell?.pierce && !shot.ignoredBlock && blockHit.kind !== 'core') {
@@ -275,7 +290,9 @@ function damageAt(shot, block) {
   const dx = Math.max(block.x - shot.x, 0, shot.x - block.x - block.w);
   const dy = Math.max(block.y - shot.y, 0, shot.y - block.y - block.h);
   const shell = shot.shell || SHELLS[0];
-  const falloff = 1 - Math.hypot(dx, dy) / shell.radius;
+  const wallDistance = Math.hypot(dx, dy);
+  const distance = block.trim === 'crown' ? Math.min(wallDistance, roofDistance(block, shot.x, shot.y)) : wallDistance;
+  const falloff = 1 - distance / shell.radius;
   const targetBonus = block.kind === 'pillar' ? shell.pillarBoost || 1 : 1;
   return Math.max(0, Math.round(96 * shell.damage * (shot.strength || 1) * targetBonus * falloff));
 }
@@ -347,6 +364,7 @@ function score(blocks, side) {
     core: own.find((block) => block.kind === 'core').hp,
     maxCore: own.find((block) => block.kind === 'core').maxHp,
     structure: own.reduce((total, block) => total + (block.kind === 'core' ? 0 : block.hp), 0),
+    maxStructure: own.reduce((total, block) => total + (block.kind === 'core' ? 0 : block.maxHp), 0),
   };
 }
 
@@ -354,7 +372,10 @@ function finishTurn(battle) {
   const left = score(battle.blocks, 0);
   const right = score(battle.blocks, 1);
   if (!left.core || !right.core || (battle.side === 1 && battle.round === ROUND_LIMIT)) {
-    const difference = left.core - right.core || (left.core && left.structure - right.structure);
+    const difference = !left.core || !right.core
+      ? left.core - right.core
+      : left.core / left.maxCore - right.core / right.maxCore
+        || left.structure / left.maxStructure - right.structure / right.maxStructure;
     battle.result = difference > 0 ? 'win' : difference < 0 ? 'lose' : 'draw';
     battle.phase = 'over';
     return;
@@ -385,7 +406,7 @@ function computerVelocity(blocks, random = Math.random, battle) {
       }
     }
   }
-  const aimError = 0.22 - (battle?.opponentRank || 0) * 0.024;
+  const aimError = Math.max(0.045, 0.22 - (battle?.opponentRank || 0) * 0.024);
   return { vx: best.vx + (random() - 0.5) * aimError, vy: best.vy + (random() - 0.5) * aimError };
 }
 
@@ -396,7 +417,7 @@ function viewport(width, height) {
 
 module.exports = {
   WIDTH, HEIGHT, GROUND, ISLANDS, GUNS, MAX_PULL, ROUND_LIMIT, MIN_GAP, CORE_HP,
-  MAX_OPPONENT_RANK, TURN_TIME_MS, createBattle, moveIsland, firePosition,
+  TURN_TIME_MS, createBattle, moveIsland, firePosition, crownRoof,
   aimVelocity, launch, advance, trace, explode, fireVolley, stepVolley, previewVolley,
   score, garrison, guardFalls, finishTurn, computerVelocity, viewport,
 };
@@ -505,7 +526,7 @@ module.exports = {
 
 };
 sources["./paint"] = (require, module) => {
-const { WIDTH, HEIGHT, GROUND, ROUND_LIMIT, MAX_OPPONENT_RANK, createBattle, score, garrison, firePosition } = require('./battle');
+const { WIDTH, HEIGHT, GROUND, ROUND_LIMIT, createBattle, score, garrison, firePosition, crownRoof } = require('./battle');
 const { SHELLS, SHELL_PAGE_COUNT, MAX_UPGRADE_LEVEL, UPGRADES, price, shellsOnPage } = require('./progress');
 
 const RESTART = { x: 394, y: 316, w: 172, h: 53 };
@@ -677,6 +698,14 @@ function makePainter(ctx) {
     plate(left + 1, GROUND - 4, right - left - 2, 19, 7, '#a9dbe5', '#335d70', 3);
     plate(left + 4, GROUND - 5, right - left - 8, 9, 5, '#f5fcff');
     plate(mid - 54, GROUND + 9, 108, 8, 3, PALETTES[side].dark, '#335267');
+    for (const edge of [left + 13, right - 16]) {
+      for (let flower = 0; flower < 7; flower += 1) {
+        const x = edge + flower * 4 - 10;
+        const y = GROUND - 4 - flower % 3 * 2;
+        disc(x, y + 2, 3.5, '#60885f');
+        disc(x, y, 2.15, ['#f8c872', '#efa7bb', '#fff3dc'][flower % 3]);
+      }
+    }
   }
 
   function crest(x, y, size, colors) {
@@ -849,21 +878,52 @@ function makePainter(ctx) {
     }
   }
 
+  function towerSpire(block, colors) {
+    const { x, y, halfWidth, height } = crownRoof(block);
+    const top = y - height;
+    const tiles = block.side === 0 ? '#356b91' : '#5f587e';
+    shape([[x - halfWidth, y], [x, top], [x + halfWidth, y]], tiles, '#544848', 1.7);
+    shape([[x - halfWidth + 2, y - 2], [x, top + 4], [x - 1, y - 2]],
+      block.side === 0 ? '#5389a8' : '#8c7190');
+    for (let line = 8; line < height - 2; line += 5) {
+      const span = halfWidth * line / height;
+      plate(x - span + 1, top + line, span * 2 - 2, 1, 0.4, '#e2e9f18c');
+    }
+    plate(x - halfWidth - 2, y - 1, halfWidth * 2 + 4, 3, 1, GOLD_LIGHT, '#937345', 1);
+    plate(x - 1, top - 10, 2, 13, 0.5, GOLD);
+    disc(x, top - 4, 2.15, GOLD_LIGHT, '#876741', 0.75);
+    const direction = block.side === 0 ? -1 : 1;
+    shape([[x, top - 10], [x + direction * 13, top - 9], [x + direction * 9, top - 6],
+      [x + direction * 12, top - 3], [x, top - 4]], colors.cloth, GOLD, 0.9);
+  }
+
+  function ivy(block) {
+    const start = block.x + (block.side === 0 ? 6 : block.w - 6);
+    const count = Math.floor((block.h - 12) / 5);
+    for (let step = 0; step < count; step += 1) {
+      const x = start + Math.sin(step * 0.79 + block.index) * 3.3;
+      const y = block.y + block.h - 5 - step * 5;
+      disc(x, y, 2.3, '#446c4a');
+      disc(x + (step % 2 ? 2.1 : -1.9), y - 1.5, 1.9, '#7e9c59');
+      if (step % 4 === 1) disc(x + 1, y - 2, 1.4, '#e9a2af');
+    }
+  }
+
   function blockArt(block, falling = false) {
     const { kind, x, y, w, h, side, trim } = block;
     const p = HERALDRY[side];
     const ink = STONE_INK;
     const mid = x + w / 2;
     if (kind === 'core') {
-      plate(x, y, w, h, 3, '#a49a9d', ink, 3);
-      plate(x + 3, y + 3, w - 6, h - 6, 2, '#e1d3c5', '#b6a2a0', 1.5);
+      plate(x, y, w, h, 3, '#be9a89', ink, 3);
+      plate(x + 3, y + 3, w - 6, h - 6, 2, '#f3debf', '#c4aa93', 1.5);
       for (const dx of [-29, 29]) {
         plate(mid + dx - 5, y + 8, 10, h - 12, 2, '#a79a9d', ink, 1.3);
         plate(mid + dx - 4, y + 9, 4, h - 14, 1, '#f1e5d6');
         plate(mid + dx - 7, y + 5, 14, 6, 2, GOLD, ink, 1.2);
         plate(mid + dx - 7, y + h - 9, 14, 6, 2, '#c5ada1', ink, 1.2);
       }
-      arch(mid, y + 4, 45, h - 8, '#f3e6d2', ink);
+      arch(mid, y + 4, 45, h - 8, '#fff1d9', ink);
       arch(mid, y + 10, 34, h - 14, p.shadow, GOLD);
       plate(mid - 1, y + 20, 2, h - 25, 1, '#8d714f');
       for (const dx of [-11, 11]) {
@@ -873,32 +933,22 @@ function makePainter(ctx) {
       plate(x + 2, y + h - 5, w - 4, 4, 1, '#a07746', ink, 1);
       plate(x + 7, y + h - 5, w - 14, 1.4, 0.5, GOLD_LIGHT);
     } else if (kind === 'deck') {
-      plate(x, y + 1, w, h - 1, 3, '#a59aa3', ink, 2.6);
+      plate(x, y + 1, w, h - 1, 3, '#c7a692', ink, 2.6);
       plate(x + 2, y + 2, w - 4, 5, 1.5, '#fff1dd', '#b9a897', 1);
       plate(x + 3, y + 7, w - 6, Math.max(5, h - 12), 1, p.shadow, ink, 1);
       plate(x + 4, y + h - 5, w - 8, 2.4, 1, GOLD);
       for (let offset = 9; offset < w - 5; offset += 9) disc(x + offset, y + h - 8, 1.2, GOLD_LIGHT);
       if (trim) {
         for (let offset = 4; offset < w - 9; offset += 15) {
-          plate(x + offset, y - 6, 9, 9, 1.4, '#dfd2cb', ink, 1.4);
+          plate(x + offset, y - 6, 9, 9, 1.4, '#f2dfc2', ink, 1.4);
           plate(x + offset + 1, y - 6, 7, 2, 0.7, GOLD_LIGHT);
         }
         plate(x + 3, y + 2, w - 6, 2, 1, GOLD);
       }
-      if (trim === 'crown') {
-        plate(mid - 1.8, y - 42, 3.6, 43, 1.2, GOLD, ink, 1);
-        shape([[mid, y - 48], [mid + 3, y - 43], [mid, y - 39], [mid - 3, y - 43]], GOLD_LIGHT, ink, 1.1);
-        const dir = side === 0 ? -1 : 1;
-        shape([[mid, y - 39], [mid + dir * 17, y - 39], [mid + dir * 35, y - 35],
-          [mid + dir * 27, y - 28], [mid + dir * 35, y - 20], [mid + dir * 17, y - 24], [mid, y - 24]],
-        p.cloth, GOLD, 1.6);
-        shape([[mid + dir * 17, y - 31], [mid + dir * 35, y - 27], [mid + dir * 35, y - 21],
-          [mid + dir * 17, y - 25], [mid, y - 25], [mid, y - 29]], p.shadow);
-        crest(mid + dir * 11, y - 31.5, 4.6, p);
-      }
+      if (trim === 'crown') towerSpire(block, p);
     } else {
       const pillar = kind === 'pillar';
-      plate(x, y, w, h, 2.8, pillar ? '#9f929a' : '#dfd3cb', ink, 2.5);
+      plate(x, y, w, h, 2.8, pillar ? '#b6a099' : '#f0dcc4', ink, 2.5);
       if (pillar) {
         shape([[x + 3, y + h - 6], [x + 9, y + 8], [x + w - 9, y + 8],
           [x + w - 3, y + h - 6]], '#eddfcd', '#7c6c70', 1.5);
@@ -925,8 +975,13 @@ function makePainter(ctx) {
           plate(mid - 12, y + 35, 24, 2, 0.8, '#a78860');
           plate(x + 3, y + h - 5, w - 6, 2.6, 1, '#a39497');
         } else if (h >= 27) {
-          crest(mid, y + h / 2, 6, p);
+          disc(mid, y + h / 2, 8, '#927878', '#fff1d1', 1.5);
+          disc(mid, y + h / 2, 5.5, p.glass, GOLD, 1);
+          for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2]]) {
+            disc(mid + dx, y + h / 2 + dy, 1.15, '#fff1be');
+          }
         }
+        if ([2, 3, 10].includes(block.index)) ivy(block);
       }
     }
     if (block.level > 1) masonryUpgrade(block, p);
@@ -1192,12 +1247,12 @@ function makePainter(ctx) {
       plate(x + 14, 57, 181 * hp / maxCore, 12, 6, p.bright);
       if (side === 0 && battle.growth > 0) label('堡垒已强化 ' + battle.growth + ' 次', x + 16, 76, 11, p.light, 'left');
       if (side === 1 && battle.opponentRank > 0) {
-        label('强度 ' + battle.opponentRank + '/' + MAX_OPPONENT_RANK, x + 16, 76, 11, p.light, 'left');
+        label('敌军 ' + battle.opponentRank + ' 级', x + 16, 76, 11, p.light, 'left');
       }
       label('驻守 ' + guards[side].length, x + 194, 76, 11, p.light, 'right');
     }
     plate(377, 25, 206, 57, 15, '#f3f9f6', '#527589', 2);
-    label('浮岛炮台', 480, 45, 22, '#263f53');
+    label('浮岛炮台 · 关卡 ' + (state.stage ?? 1), 480, 45, 17, '#263f53');
     label('第 ' + battle.round + ' / ' + ROUND_LIMIT + ' 轮', 480, 68, 13, '#47657a');
 
     if (battle.phase !== 'over') {
@@ -1229,6 +1284,7 @@ function makePainter(ctx) {
       plate(307, top + 11, 346, height - 22, 16, '#fff8e9', '#dfc4a3', 2);
       label({ win: '攻城胜利', lose: '堡垒失守', draw: '势均力敌' }[battle.result], 480, titleY, 36, '#293d51');
       if (battle.result === 'win') label('+' + state.winCoins + ' 金币', 480, coinsY, 19, '#926018');
+      if (battle.result === 'win' && state.quiz) label('下一局进入关卡 ' + (state.stage + 1), 480, 172, 12, '#497381');
       if (battle.result === 'lose') label('扣除 ' + state.lossCoins + ' 金币', 480, coinsY, 19, '#933e46');
       const left = score(battle.blocks, 0);
       const right = score(battle.blocks, 1);
@@ -1574,7 +1630,7 @@ module.exports = { createAudio };
 };
 sources["./game"] = (require, module) => {
 const {
-  HEIGHT, MAX_OPPONENT_RANK, TURN_TIME_MS, createBattle, aimVelocity, fireVolley, stepVolley, previewVolley,
+  HEIGHT, TURN_TIME_MS, createBattle, aimVelocity, fireVolley, stepVolley, previewVolley,
   finishTurn, computerVelocity, viewport, moveIsland, firePosition, garrison, guardFalls,
 } = require('./battle');
 const {
@@ -1616,14 +1672,14 @@ function saveProgress(next) {
 }
 
 function restart() {
-  const rank = Math.min(MAX_OPPONENT_RANK, progress.wins + 1);
+  const stage = progress.wins + 1;
   state = {
-    battle: createBattle(progress.levels, progress.shell, progress.shellLevels[progress.shell], rank),
+    battle: createBattle(progress.levels, progress.shell, progress.shellLevels[progress.shell], stage),
     drag: null, preview: [], velocity: null, shots: [],
     trail: [], chunks: [], fallingGuards: [], dust: [], bursts: [], smoke: [], fires: new Map(),
     wait: 0, message: '', recoil: 0,
     progress, shop: null, shellPage: 0, purchased: '', storageWarning: false, drive: null, enemyDrive: 0,
-    timeLeft: TURN_TIME_MS, quiz: null, sound: state?.sound ?? true, paused: false, winCoins: 0, lossCoins: 0,
+    timeLeft: TURN_TIME_MS, quiz: null, sound: state?.sound ?? true, paused: false, winCoins: 0, lossCoins: 0, stage,
   };
 }
 
